@@ -6374,6 +6374,15 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_isWindowsPlayerPlatform) {
         await dyn.setProperty('vd-lavc-threads', '0');
         await dyn.setProperty('vd-lavc-dr', 'yes');
+        // Windows audio passthrough (fork): bitstream AC3/E-AC3/DTS/
+        // DTS-HD (incl. DTS:X) and TrueHD to an HDMI soundbar/receiver
+        // instead of decoding to PCM. WASAPI exclusive mode is required
+        // for HD bitstreaming on Windows.
+        await dyn.setProperty(
+          'audio-spdif',
+          'ac3,eac3,dts,dts-hd,truehd',
+        );
+        await dyn.setProperty('audio-exclusive', 'yes');
         if (_winQualityController.isAvailableForPlayer(_player)) {
           await _winQualityController.loadSaved();
           final anime4kActive =
