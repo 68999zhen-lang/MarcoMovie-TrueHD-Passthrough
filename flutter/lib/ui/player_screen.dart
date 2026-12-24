@@ -6374,15 +6374,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_isWindowsPlayerPlatform) {
         await dyn.setProperty('vd-lavc-threads', '0');
         await dyn.setProperty('vd-lavc-dr', 'yes');
-        // Windows audio passthrough (fork): bitstream AC3/E-AC3/DTS/
-        // DTS-HD (incl. DTS:X) and TrueHD to an HDMI soundbar/receiver
-        // instead of decoding to PCM. WASAPI exclusive mode is required
-        // for HD bitstreaming on Windows.
-        await dyn.setProperty(
-          'audio-spdif',
-          'ac3,eac3,dts,dts-hd,truehd',
-        );
-        await dyn.setProperty('audio-exclusive', 'yes');
         if (_winQualityController.isAvailableForPlayer(_player)) {
           await _winQualityController.loadSaved();
           final anime4kActive =
@@ -6398,6 +6389,24 @@ class _PlayerScreenState extends State<PlayerScreen>
             _anime4kController.preset != Anime4kPreset.off) {
           await _anime4kController.reapplyActivePreset(_player);
         }
+        // Windows audio passthrough (fork): bitstream AC3/E-AC3/DTS/
+        // DTS-HD (incl. DTS:X) and TrueHD to an HDMI soundbar/receiver
+        // instead of decoding to PCM. Must run AFTER applyAll above:
+        // the vocal-loudness preset writes an `af` audio filter, and
+        // mpv cannot bitstream while an audio filter is active, so it
+        // silently fell back to PCM decoding. Clear `af`, force the
+        // WASAPI output and exclusive mode (required for HD formats).
+        await dyn.setProperty('af', '');
+        await dyn.setProperty('ao', 'wasapi');
+        await dyn.setProperty(
+          'audio-spdif',
+          'ac3,eac3,dts,dts-hd,truehd',
+        );
+        await dyn.setProperty('audio-exclusive', 'yes');
+        await dyn.setProperty(
+          'log-file',
+          '${Directory.systemTemp.path}\\marco-mpv.log',
+        );
       }
       await dyn.setProperty('vid', 'auto');
       await dyn.setProperty('audio-display', 'no');
