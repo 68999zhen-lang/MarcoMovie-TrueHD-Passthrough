@@ -6372,6 +6372,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         _isLiveStream ? '1' : (kernel == 'mpv' ? '5' : '4'),
       );
       if (_isWindowsPlayerPlatform) {
+        // Log first so every property below is visible in marco-mpv.log.
+        await dyn.setProperty(
+          'log-file',
+          '${Directory.systemTemp.path}\\marco-mpv.log',
+        );
         await dyn.setProperty('vd-lavc-threads', '0');
         await dyn.setProperty('vd-lavc-dr', 'yes');
         if (_winQualityController.isAvailableForPlayer(_player)) {
@@ -6403,10 +6408,15 @@ class _PlayerScreenState extends State<PlayerScreen>
           'ac3,eac3,dts,dts-hd,truehd',
         );
         await dyn.setProperty('audio-exclusive', 'yes');
-        await dyn.setProperty(
-          'log-file',
-          '${Directory.systemTemp.path}\\marco-mpv.log',
-        );
+        // spdif_truehd was selected but the AO never initialised and
+        // playback stalled until the stall fallback switched source.
+        // Allow multichannel layouts explicitly (WASAPI probing had
+        // disabled multichannel output), give the IEC61937 framer a
+        // larger audio buffer, and do not let cache-pause hold
+        // playback before the first audio frame reaches the AO.
+        await dyn.setProperty('audio-channels', '7.1,5.1,stereo');
+        await dyn.setProperty('audio-buffer', '1');
+        await dyn.setProperty('cache-pause', 'no');
       }
       await dyn.setProperty('vid', 'auto');
       await dyn.setProperty('audio-display', 'no');
