@@ -3837,6 +3837,36 @@ class _WindowsPlaybackEnhancementGroupState
           ),
         ),
         WinSettingsRow(
+          key: const ValueKey('windows-settings-audio-passthrough'),
+          title: '音频透传（源码输出）',
+          subtitle: 'MPV 引擎将 TrueHD / DTS-HD / E-AC3 源码直达 HDMI 回音壁或功放（需独占输出）；关闭后恢复解码为 PCM',
+          icon: CupertinoIcons.speaker_3_fill,
+          trailing: CupertinoSwitch(
+            value: widget.storage.windowsAudioPassthroughEnabled,
+            activeTrackColor: AppleColors.systemGreen,
+            onChanged: (v) async {
+              await widget.storage.setWindowsAudioPassthroughEnabled(v);
+              if (mounted) setState(() {});
+              widget.onChanged();
+            },
+          ),
+        ),
+        WinSettingsRow(
+          key: const ValueKey('windows-settings-frame-rate-match'),
+          title: '帧率匹配',
+          subtitle: '播放时显示器刷新率跟随片源帧率（如 23.976fps 切 23Hz），退出播放自动恢复',
+          icon: CupertinoIcons.tv_fill,
+          trailing: CupertinoSwitch(
+            value: widget.storage.windowsFrameRateMatchEnabled,
+            activeTrackColor: AppleColors.systemGreen,
+            onChanged: (v) async {
+              await widget.storage.setWindowsFrameRateMatchEnabled(v);
+              if (mounted) setState(() {});
+              widget.onChanged();
+            },
+          ),
+        ),
+        WinSettingsRow(
           key: const ValueKey('windows-settings-hls-ad-strip'),
           title: 'HLS 点播切片去广告',
           subtitle: '自动识别点播 M3U8 中插入的异域断层短插播广告并剥离（直播流不触发）',

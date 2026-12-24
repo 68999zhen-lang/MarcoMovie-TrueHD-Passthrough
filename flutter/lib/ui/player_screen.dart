@@ -45,6 +45,7 @@ import '../core/web_media_resolver.dart';
 import '../core/windows_tray_service.dart';
 import '../core/artwork/hero_artwork_coordinator.dart';
 import '../core/windows_video_quality.dart';
+import '../core/windows_refresh_rate.dart';
 import '../core/wogg_source.dart';
 import '../core/work_aggregation.dart';
 import 'player_interaction_layers.dart';
@@ -678,6 +679,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _playerDisposed = false;
   late Future<void> _playerConfiguration;
   WindowsPlaybackEngine _windowsEngine = WindowsPlaybackEngine.mpv;
+  Timer? _refreshRateTimer;
   int _mdkFallbackTriggeredSession = -1;
   final Set<String> _mdkAutoFallbackMediaKeys = <String>{};
   int _intendedStartPositionMs = 0;
@@ -2097,10 +2099,48 @@ class _PlayerScreenState extends State<PlayerScreen>
     _attachPlayerStreams();
 
     _openCurrentEpisode(resumeMs: widget.initialPositionMs);
+    if (_isWindowsPlayerPlatform &&
+        !_isLiveStream &&
+        widget.storage.windowsFrameRateMatchEnabled) {
+      _refreshRateTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_matchRefreshRateToVideo()),
+      );
+    }
     _historyTimer = Timer.periodic(
       const Duration(seconds: 15),
       (_) => _saveProgress(immediate: false),
     );
+  }
+
+  /// Windows frame-rate matching: poll the video fps and switch the
+  /// display refresh rate to the closest integer multiple. Silent on
+  /// failure; restored in dispose().
+  Future<void> _matchRefreshRateToVideo() async {
+    if (!mounted || _playerDisposed || _isLiveStream) return;
+    if (!widget.storage.windowsFrameRateMatchEnabled) return;
+    try {
+      final platform = _player.platform;
+      if (platform == null || platform is MdkPlatformPlayer) {
+        // MDK does not expose mpv fps properties; still try container
+        // fps via dynamic call below when available.
+        if (platform == null) return;
+      }
+      final dyn = platform as dynamic;
+      double fps = 0;
+      for (final prop in const ['container-fps', 'estimated-vf-fps']) {
+        try {
+          final raw = await dyn.getProperty(prop);
+          fps = double.tryParse('$raw'.trim()) ?? 0;
+        } catch (_) {
+          fps = 0;
+        }
+        if (fps > 0.1) break;
+      }
+      if (fps > 0.1) {
+        WindowsRefreshRateMatcher.instance.matchForFps(fps);
+      }
+    } catch (_) {}
   }
 
   void _detachLiveVideoOutputObservers() {
@@ -6404,33 +6444,35 @@ class _PlayerScreenState extends State<PlayerScreen>
             _anime4kController.preset != Anime4kPreset.off) {
           await _anime4kController.reapplyActivePreset(_player);
         }
-        // Windows audio passthrough (fork): bitstream AC3/E-AC3/DTS/
-        // DTS-HD (incl. DTS:X) and TrueHD to an HDMI soundbar/receiver
-        // instead of decoding to PCM. Must run AFTER applyAll above:
-        // the vocal-loudness preset writes an `af` audio filter, and
-        // mpv cannot bitstream while an audio filter is active, so it
-        // silently fell back to PCM decoding. Clear `af`, force the
-        // WASAPI output and exclusive mode (required for HD formats).
-        await dyn.setProperty('af', '');
-        await dyn.setProperty('ao', 'wasapi');
-        await dyn.setProperty(
-          'audio-spdif',
-          'ac3,eac3,dts,dts-hd,truehd',
-        );
-        await dyn.setProperty('audio-exclusive', 'yes');
-        // spdif_truehd was selected but the AO never initialised and
-        // playback stalled until the stall fallback switched source.
-        // Allow multichannel layouts explicitly (WASAPI probing had
-        // disabled multichannel output), give the IEC61937 framer a
-        // larger audio buffer, and do not let cache-pause hold
-        // playback before the first audio frame reaches the AO.
-        await dyn.setProperty('audio-channels', '7.1,5.1,stereo');
-        await dyn.setProperty('audio-buffer', '1');
-        await dyn.setProperty('cache-pause', 'no');
-        // Bitstreaming requires untouched audio: volume below 100 or
-        // display-resample video sync makes mpv decode instead.
-        await dyn.setProperty('volume', '100');
-        await dyn.setProperty('video-sync', 'audio');
+        if (widget.storage.windowsAudioPassthroughEnabled) {
+          // Windows audio passthrough (fork): bitstream AC3/E-AC3/DTS/
+          // DTS-HD (incl. DTS:X) and TrueHD to an HDMI soundbar/receiver
+          // instead of decoding to PCM. Must run AFTER applyAll above:
+          // the vocal-loudness preset writes an `af` audio filter, and
+          // mpv cannot bitstream while an audio filter is active, so it
+          // silently fell back to PCM decoding. Clear `af`, force the
+          // WASAPI output and exclusive mode (required for HD formats).
+          await dyn.setProperty('af', '');
+          await dyn.setProperty('ao', 'wasapi');
+          await dyn.setProperty(
+            'audio-spdif',
+            'ac3,eac3,dts,dts-hd,truehd',
+          );
+          await dyn.setProperty('audio-exclusive', 'yes');
+          // spdif_truehd was selected but the AO never initialised and
+          // playback stalled until the stall fallback switched source.
+          // Allow multichannel layouts explicitly (WASAPI probing had
+          // disabled multichannel output), give the IEC61937 framer a
+          // larger audio buffer, and do not let cache-pause hold
+          // playback before the first audio frame reaches the AO.
+          await dyn.setProperty('audio-channels', '7.1,5.1,stereo');
+          await dyn.setProperty('audio-buffer', '1');
+          await dyn.setProperty('cache-pause', 'no');
+          // Bitstreaming requires untouched audio: volume below 100 or
+          // display-resample video sync makes mpv decode instead.
+          await dyn.setProperty('volume', '100');
+          await dyn.setProperty('video-sync', 'audio');
+        }
       }
       await dyn.setProperty('vid', 'auto');
       await dyn.setProperty('audio-display', 'no');
@@ -6662,6 +6704,11 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    _refreshRateTimer?.cancel();
+    _refreshRateTimer = null;
+    if (_isWindowsPlayerPlatform) {
+      WindowsRefreshRateMatcher.instance.restore();
+    }
     _releaseRootTabSuppression?.call();
     _releaseRootTabSuppression = null;
     WindowsTrayService.hideToTrayRevision.removeListener(_onHideToTray);

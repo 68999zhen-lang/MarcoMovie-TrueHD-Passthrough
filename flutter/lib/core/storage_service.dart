@@ -304,6 +304,10 @@ class StorageService {
   static const String keyWindowsSearchLayout = 'windows_search_layout';
   static const String keyWindowsWindowBounds = WindowsWindowBounds.prefKey;
   static const String keyWindowsNavExpanded = 'windows_nav_expanded_v2';
+  static const String keyWindowsAudioPassthrough =
+      'windows_audio_passthrough_v1';
+  static const String keyWindowsFrameRateMatch =
+      'windows_frame_rate_match_v1';
   static const String keyWindowsEpisodeViewMode = 'windows_episode_view_mode_v1';
   static const String keyWindowsCatalogViewMode = 'windows_catalog_view_mode_v1';
   static const String keyTmdbEnabled = 'tmdb_artwork_enabled_v1';
@@ -1193,6 +1197,20 @@ class StorageService {
   bool get windowsNavExpanded => _prefs.getBool(keyWindowsNavExpanded) ?? false;
   Future<void> setWindowsNavExpanded(bool expanded) =>
       _prefs.setBool(keyWindowsNavExpanded, expanded);
+
+  /// Windows MPV audio passthrough (bitstream to HDMI soundbar/receiver).
+  /// Default on; turning it off restores normal PCM decoding.
+  bool get windowsAudioPassthroughEnabled =>
+      _prefs.getBool(keyWindowsAudioPassthrough) ?? true;
+  Future<void> setWindowsAudioPassthroughEnabled(bool enabled) =>
+      _prefs.setBool(keyWindowsAudioPassthrough, enabled);
+
+  /// Windows display refresh-rate matching to the video frame rate.
+  /// Default on.
+  bool get windowsFrameRateMatchEnabled =>
+      _prefs.getBool(keyWindowsFrameRateMatch) ?? true;
+  Future<void> setWindowsFrameRateMatchEnabled(bool enabled) =>
+      _prefs.setBool(keyWindowsFrameRateMatch, enabled);
 
   /// Windows Detail page episode list layout: `'grid'` (dense numbered chips),
   /// `'cards'` (16:9 episode still gallery cards), or `'list'` (rich horizontal
