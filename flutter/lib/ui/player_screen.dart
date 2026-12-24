@@ -768,6 +768,13 @@ class _PlayerScreenState extends State<PlayerScreen>
   BoxFit _fit = BoxFit.contain;
   Timer? _hideTimer;
   Timer? _historyTimer;
+  // Windows fullscreen HUD watchdog (fork): _scheduleHide's timer is
+  // silently dropped when it fires while _loading/_buffering is still
+  // true (common with passthrough remux streams), leaving the controls
+  // on screen forever in fullscreen. This watchdog force-hides after
+  // 3s without pointer activity regardless of buffering state.
+  Timer? _fullscreenHudWatchdog;
+  int _lastDesktopPointerActivityMs = 0;
   EmbyPlaybackSession? _embySession;
   Duration _positionValue = Duration.zero;
   final ValueNotifier<int> _danmuPositionMs = ValueNotifier<int>(0);
@@ -2111,6 +2118,51 @@ class _PlayerScreenState extends State<PlayerScreen>
       const Duration(seconds: 15),
       (_) => _saveProgress(immediate: false),
     );
+    if (_isWindowsPlayerPlatform && !widget.embedded) {
+      _lastDesktopPointerActivityMs =
+          DateTime.now().millisecondsSinceEpoch;
+      _fullscreenHudWatchdog = Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) => _fullscreenHudWatchdogTick(),
+      );
+    }
+  }
+
+  void _fullscreenHudWatchdogTick() {
+    if (!mounted || _playerDisposed) return;
+    if (_desktopWindow?.fullscreen != true) return;
+    if (!_playing ||
+        !_controlsVisible ||
+        _hudFadingOut ||
+        _screenLocked ||
+        _isSliderDragging ||
+        _hasActivePlayerOverlay ||
+        _windowsMoreControls) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastDesktopPointerActivityMs < 3000) return;
+    _hideTimer?.cancel();
+    _desktopPointerGuard.onHudHidden();
+    setState(() => _hudFadingOut = true);
+    _hudUnmountTimer?.cancel();
+    _hudUnmountTimer = Timer(const Duration(milliseconds: 190), () {
+      if (mounted &&
+          _hudFadingOut &&
+          !_screenLocked &&
+          !_isSliderDragging &&
+          !_hasActivePlayerOverlay &&
+          !_windowsMoreControls &&
+          _playing) {
+        setState(() {
+          _hudFadingOut = false;
+          _hudAutoHidden = true;
+          _controlsVisible = false;
+        });
+        _syncMobileSystemBars();
+        _restorePlayerFocusIfCurrent();
+      }
+    });
   }
 
   /// Windows frame-rate matching: poll the video fps and switch the
@@ -5662,6 +5714,21 @@ class _PlayerScreenState extends State<PlayerScreen>
             }
           }
         });
+      } else if (mounted &&
+          _desktop &&
+          _playing &&
+          _controlsVisible &&
+          !_screenLocked &&
+          !_isSliderDragging &&
+          !_hasActivePlayerOverlay) {
+        // Blocked only by loading/buffering/error state: retry instead
+        // of dropping the hide request forever (fork fix; passthrough
+        // remux streams can keep _buffering true for a long time).
+        _hideTimer = Timer(const Duration(seconds: 1), () {
+          if (mounted && _playing && _controlsVisible) {
+            _scheduleHide();
+          }
+        });
       }
     });
   }
@@ -5827,6 +5894,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _onPointerMove(Offset delta, {Offset? position}) {
     if (!_desktop || delta.distance <= 0.001) return;
     final now = DateTime.now().millisecondsSinceEpoch;
+    if (delta.distance >= 1.0) {
+      _lastDesktopPointerActivityMs = now;
+    }
     final hidden = _screenLocked
         ? !_lockButtonVisible
         : (!_controlsVisible || _hudFadingOut);
@@ -5878,6 +5948,10 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _windowChanged() {
+    // Entering/leaving fullscreen grants a fresh 3s before the
+    // fullscreen HUD watchdog may hide the controls (fork).
+    _lastDesktopPointerActivityMs =
+        DateTime.now().millisecondsSinceEpoch;
     if (mounted) setState(() {});
   }
 
@@ -6476,12 +6550,16 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       await dyn.setProperty('vid', 'auto');
       await dyn.setProperty('audio-display', 'no');
-      if (_isMacosPlayerPlatform) {
-        // Keep libass prepared on macOS so embedded ASS fonts load on file open
+      if (_isMacosPlayerPlatform || _isWindowsPlayerPlatform) {
+        // Keep libass prepared so embedded ASS fonts load on file open
         // and `sub-pos` can shift bottom ASS/PGS subtitles without moving top
-        // signs. Windows mpv and iOS mpv keep their original subtitle config.
+        // signs. Fork: Windows included so bitmap PGS subtitles render
+        // natively in libmpv (they have no text for the Flutter overlay);
+        // blend-subtitles=video composites them into the video frame
+        // delivered through the render API texture.
         await dyn.setProperty('sub-ass', 'yes');
         await dyn.setProperty('sub-ass-override', 'yes');
+        await dyn.setProperty('blend-subtitles', 'video');
         await dyn.setProperty('sub-pos', '$_lastAppliedMpvSubPos');
         _mpvSubtitleAssInitialized = true;
       }
@@ -6844,6 +6922,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _hudUnmountTimer?.cancel();
+    _fullscreenHudWatchdog?.cancel();
+    _fullscreenHudWatchdog = null;
     _historyTimer?.cancel();
     _clockTimer?.cancel();
     widget.storage.flushPendingHistory();
@@ -8560,7 +8640,14 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _scheduleSyncNativeSubtitleState() {
-    if (!_isMacosPlayerPlatform || _subtitleSyncScheduled || !mounted) return;
+    // Fork: Windows joins macOS native ASS/PGS subtitle rendering;
+    // bitmap PGS has no sub-text, so the Flutter text overlay alone
+    // can never show it.
+    if ((!_isMacosPlayerPlatform && !_isWindowsPlayerPlatform) ||
+        _subtitleSyncScheduled ||
+        !mounted) {
+      return;
+    }
     _subtitleSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _subtitleSyncScheduled = false;
@@ -8571,7 +8658,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _syncNativeSubtitleState() async {
     if (!mounted ||
-        !_isMacosPlayerPlatform ||
+        (!_isMacosPlayerPlatform && !_isWindowsPlayerPlatform) ||
         OhosRuntime.isOhos ||
         _usingAvPlayer ||
         _videoKernel.mdkPlatform != null ||
@@ -8681,9 +8768,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     final subtitleBottomPadding = _computeSubtitleBottomPadding(viewPadding);
     final subtitleAnimDuration =
         reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
-    final showFlutterTextSubtitles = !_isMacosPlayerPlatform ||
-        (_subtitleRenderMode != SubtitleRenderMode.mpvNativeAss &&
-            _subtitleRenderMode != SubtitleRenderMode.mpvNativeBitmap);
+    final showFlutterTextSubtitles =
+        (!_isMacosPlayerPlatform && !_isWindowsPlayerPlatform) ||
+            (_subtitleRenderMode != SubtitleRenderMode.mpvNativeAss &&
+                _subtitleRenderMode != SubtitleRenderMode.mpvNativeBitmap);
     final subtitleOverlay = widget.debugSubtitleLayer ??
         _videoKernel.buildSubtitleOverlay(
           subtitleViewKey: _subtitleViewKey,
