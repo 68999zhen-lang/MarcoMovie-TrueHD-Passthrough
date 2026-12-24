@@ -2158,13 +2158,23 @@ class _PlayerScreenState extends State<PlayerScreen>
           ).catchError((_) {});
         }
       },
-      hasFallback: hasFallback || (_isLiveStream && !_liveDirectFallbackTried),
+      // Windows fork: high-bitrate remux streams (Quark local proxy)
+      // need far longer than the 12-15s fallback deadlines to buffer
+      // the first frames; the watchdog was stopping TrueHD playback
+      // at ~13s and downgrading to the AAC transcode before the
+      // passthrough AO ever initialised. Give Windows VOD the full
+      // startup window instead of the fast fallback path.
+      hasFallback: _isWindowsPlayerPlatform && !_isLiveStream
+          ? false
+          : hasFallback || (_isLiveStream && !_liveDirectFallbackTried),
       startOffset: _pendingResumeMs > 0
           ? Duration(milliseconds: _pendingResumeMs)
           : Duration.zero,
       timeoutOverride: _isLiveStream
           ? Duration(seconds: !_liveDirectFallbackTried ? 7 : 8)
-          : null,
+          : (_isWindowsPlayerPlatform
+              ? const Duration(seconds: 90)
+              : null),
     );
   }
 
@@ -6417,6 +6427,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         await dyn.setProperty('audio-channels', '7.1,5.1,stereo');
         await dyn.setProperty('audio-buffer', '1');
         await dyn.setProperty('cache-pause', 'no');
+        // Bitstreaming requires untouched audio: volume below 100 or
+        // display-resample video sync makes mpv decode instead.
+        await dyn.setProperty('volume', '100');
+        await dyn.setProperty('video-sync', 'audio');
       }
       await dyn.setProperty('vid', 'auto');
       await dyn.setProperty('audio-display', 'no');
