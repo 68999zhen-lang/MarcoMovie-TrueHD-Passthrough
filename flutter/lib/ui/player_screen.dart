@@ -772,7 +772,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   // silently dropped when it fires while _loading/_buffering is still
   // true (common with passthrough remux streams), leaving the controls
   // on screen forever in fullscreen. This watchdog force-hides after
-  // 3s without pointer activity regardless of buffering state.
+  // 2s without pointer activity regardless of buffering state.
   Timer? _fullscreenHudWatchdog;
   int _lastDesktopPointerActivityMs = 0;
   EmbyPlaybackSession? _embySession;
@@ -2141,7 +2141,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastDesktopPointerActivityMs < 3000) return;
+    if (now - _lastDesktopPointerActivityMs < 2000) return;
     _hideTimer?.cancel();
     _desktopPointerGuard.onHudHidden();
     setState(() => _hudFadingOut = true);
